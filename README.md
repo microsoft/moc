@@ -15,6 +15,16 @@ This will automatically handle pulling down the remaining dependencies (e.g. `pr
 files and placing those files in the repository. After that, you can use git (e.g. `git status`) to review the
 changes.
 
+# MOC certificates and gRPC TLS
+
+The certificate helpers generate RSA-3072 keys. Renewal that generates a new key
+upgrades smaller RSA keys to 3072 bits and preserves larger key sizes.
+Existing certificates and explicit key-reuse paths keep their keys until rotated.
+
+The shared MOC gRPC client requires TLS 1.3. Servers must already support it.
+Key exchange and TLS 1.3 cipher suite preference remain controlled by Go's TLS
+implementation, not by Windows Schannel policy.
+
 # Contributing
 
 This project welcomes contributions and suggestions.  Most contributions require you to agree to a
