@@ -25,6 +25,7 @@ import (
 	mock "github.com/microsoft/moc/pkg/certs/mock"
 	"github.com/microsoft/moc/rpc/testagent"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -210,7 +211,8 @@ func Test_TLSServer(t *testing.T) {
 
 func Test_CACerts(t *testing.T) {
 	ca, key, err := GenerateClientCertificate("test CA")
-	assert.NoErrorf(t, err, "Error creation in CA certificate failed: %v", err)
+	require.NoError(t, err)
+	assert.Equal(t, 3072, key.N.BitLen())
 
 	rootSigner, err := tls.X509KeyPair(EncodeCertPEM(ca), EncodePrivateKeyPEM(key))
 	assert.NoErrorf(t, err, "Failed to load root key pair: %v", err)
@@ -229,7 +231,9 @@ func Test_CACerts(t *testing.T) {
 	csr, keyClientPem, err := GenerateCertificateRequest(&conf, nil)
 	assert.NoErrorf(t, err, "Error creation in CSR: %v", err)
 	keyClient, err := DecodePrivateKeyPEM(keyClientPem)
-	assert.NoErrorf(t, err, "Failed Decoding privatekey: %v", err)
+	require.NoError(t, err)
+	require.NotNil(t, keyClient)
+	assert.Equal(t, 3072, keyClient.N.BitLen())
 	clientCertPem, err := caAuth.SignRequest(csr, nil, nil)
 	assert.NoErrorf(t, err, "Error signing CSR: %v", err)
 	clientCert, err := DecodeCertPEM(clientCertPem)
@@ -332,6 +336,7 @@ func Test_CACertsVerify(t *testing.T) {
 }
 
 func Test_CACertsRenewVerify(t *testing.T) {
+	const initialValidity = time.Hour
 	ca, key, err := GenerateClientCertificate("test CA")
 	assert.NoErrorf(t, err, "Error creation in CA certificate failed: %v", err)
 
@@ -349,13 +354,12 @@ func Test_CACertsRenewVerify(t *testing.T) {
 		Organization: []string{"microsoft"},
 	}
 	conf.AltNames.DNSNames = []string{"Test Cert"}
-	csr, keyClientPem, err := GenerateCertificateRequest(&conf, nil)
-	assert.NoErrorf(t, err, "Error creation in CSR: %v", err)
+	legacyKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	csr, legacyKeyPEM, err := GenerateCertificateRequest(&conf, EncodePrivateKeyPEM(legacyKey))
+	require.NoError(t, err)
 
-	keyClient, err := DecodePrivateKeyPEM(keyClientPem)
-	assert.NoErrorf(t, err, "Failed Decoding privatekey: %v", err)
-
-	signConf := SignConfig{Offset: time.Second * 5}
+	signConf := SignConfig{Offset: initialValidity}
 	clientCertPem, err := caAuth.SignRequest(csr, nil, &signConf)
 	assert.NoErrorf(t, err, "Error signing CSR: %v", err)
 
@@ -372,15 +376,17 @@ func Test_CACertsRenewVerify(t *testing.T) {
 	err = caAuth.VerifyClientCertificate(clientCerts)
 	assert.NoErrorf(t, err, "Failed to verify certificate: %v", err)
 
-	oldcert, err := tls.X509KeyPair(EncodeCertPEM(clientCert), EncodePrivateKeyPEM(keyClient))
+	oldcert, err := tls.X509KeyPair(EncodeCertPEM(clientCert), legacyKeyPEM)
 	assert.NoErrorf(t, err, "Error creating X509 keypair: %v", err)
 
 	// ================= Renew 1 ========================
 	csr1, keyClient1Pem, err := GenerateCertificateRenewRequest(&oldcert)
-	assert.NoErrorf(t, err, "Error creating renew CSR: %v", err)
+	require.NoError(t, err)
 
 	keyClient1, err := DecodePrivateKeyPEM(keyClient1Pem)
-	assert.NoErrorf(t, err, "Failed Decoding privatekey: %v", err)
+	require.NoError(t, err)
+	require.NotNil(t, keyClient1)
+	assert.Equal(t, 3072, keyClient1.N.BitLen())
 
 	signConf = SignConfig{Offset: time.Second * 20}
 	certClient1Pem, err := caAuth.SignRequest(csr1, clientCert.Raw, &signConf)
@@ -390,7 +396,7 @@ func Test_CACertsRenewVerify(t *testing.T) {
 	assert.NoErrorf(t, err, "Failed Decoding cert: %v", err)
 
 	// Test certificate duration
-	if (certClient1.NotAfter.Sub(certClient1.NotBefore)) != (time.Second * 5) {
+	if certClient1.NotAfter.Sub(certClient1.NotBefore) != initialValidity {
 		t.Errorf("Invalid certificate expiry")
 	}
 
@@ -442,7 +448,7 @@ func Test_CACertsRenewVerify(t *testing.T) {
 	assert.NoErrorf(t, err, "Failed Decoding cert: %v", err)
 
 	// Test certificate duration
-	if (certClient2.NotAfter.Sub(certClient2.NotBefore)) != (time.Second * 5) {
+	if certClient2.NotAfter.Sub(certClient2.NotBefore) != initialValidity {
 		t.Errorf("Invalid certificate expiry")
 	}
 

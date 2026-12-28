@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"github.com/microsoft/moc/pkg/marshal"
 	"github.com/microsoft/moc/rpc/testagent"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -273,6 +275,48 @@ func makeTlsCall(t *testing.T, address string, provider credentials.TransportCre
 	c := testagent.NewHelloAgentClient(conn)
 	return c.PingHello(context.Background(), &testagent.Hello{Name: "TLSServer"})
 }
+
+func TestTransportCredentialsRequireTLS13(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		version     uint16
+		wantSuccess bool
+	}{
+		{name: "TLS 1.2", version: tls.VersionTLS12},
+		{name: "TLS 1.3", version: tls.VersionTLS13, wantSuccess: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewUnstartedServer(nil)
+			server.EnableHTTP2 = true
+			server.TLS = &tls.Config{MinVersion: tt.version, MaxVersion: tt.version}
+			server.StartTLS()
+			defer server.Close()
+
+			provider, err := NewTransportCredentialFromAuthFromPem("", certs.EncodeCertPEM(server.Certificate()))
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			address := server.Listener.Addr().String()
+			var dialer net.Dialer
+			conn, err := dialer.DialContext(ctx, "tcp", address)
+			require.NoError(t, err)
+			defer conn.Close()
+
+			tlsConn, info, err := provider.GetTransportCredentials().ClientHandshake(ctx, address, conn)
+			if !tt.wantSuccess {
+				require.ErrorContains(t, err, "protocol version not supported")
+				return
+			}
+			require.NoError(t, err)
+			defer tlsConn.Close()
+			tlsInfo, ok := info.(credentials.TLSInfo)
+			require.True(t, ok)
+			assert.Equal(t, tt.version, tlsInfo.State.Version)
+		})
+	}
+}
+
 func Test_InvalidTokenAuthServer(t *testing.T) {
 	server := "localhost"
 	port := "9001"

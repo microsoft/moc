@@ -19,6 +19,8 @@ import (
 	wssdnet "github.com/microsoft/moc/pkg/net"
 )
 
+const minRSAKeyBits = 3072
+
 // KeyPair holds the raw bytes for a certificate and key.
 type KeyPair struct {
 	Cert, Key []byte
@@ -60,10 +62,9 @@ func (k *KeyPair) IsValid() bool {
 	return k.Cert != nil && k.Key != nil
 }
 
-// NewPrivateKey creates an RSA private key
+// NewPrivateKey creates a 3072-bit RSA private key.
 func NewPrivateKey() (*rsa.PrivateKey, error) {
-	pk, err := rsa.GenerateKey(rand.Reader, 2048)
-	return pk, err
+	return rsa.GenerateKey(rand.Reader, minRSAKeyBits)
 }
 
 // EncodeCertPEM returns PEM-endcoded certificate data.
@@ -146,7 +147,7 @@ func DecodePrivateKeyPEM(encoded []byte) (*rsa.PrivateKey, error) {
 }
 
 func GenerateClientCertificate(name string) (*x509.Certificate, *rsa.PrivateKey, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := NewPrivateKey()
 	if err != nil {
 		return nil, key, err
 	}
@@ -232,7 +233,7 @@ func GenerateCertificateRequest(conf *Config, privKey []byte) (csr []byte, retPr
 	var key *rsa.PrivateKey
 	// It private key does not exist create a new key
 	if privKey == nil || len(privKey) == 0 {
-		key, err = rsa.GenerateKey(rand.Reader, 2048)
+		key, err = NewPrivateKey()
 		if err != nil {
 			return
 		}
@@ -302,8 +303,8 @@ func createCSRRenewExtensions(csrCertificate []byte, currentCertificate [][]byte
 	return extensions, nil
 }
 
-// GenerateCertificateRenewRequest creates a renew CSR
-// A new private key will be created, used to create CSR and returned
+// GenerateCertificateRenewRequest creates a renewal CSR and returns a new RSA
+// private key of at least 3072 bits, preserving the size of larger keys.
 func GenerateCertificateRenewRequest(cert *tls.Certificate) (retCsr []byte, retPriv []byte, err error) {
 	leaf := cert.Leaf
 	if leaf == nil {
@@ -317,7 +318,7 @@ func GenerateCertificateRenewRequest(cert *tls.Certificate) (retCsr []byte, retP
 
 	switch pub := leaf.PublicKey.(type) {
 	case *rsa.PublicKey:
-		privateKey, err = rsa.GenerateKey(rand.Reader, pub.Size()*8)
+		privateKey, err = rsa.GenerateKey(rand.Reader, max(minRSAKeyBits, pub.Size()*8))
 	default:
 		err = errors.Wrapf(errors.NotSupported, "unsupported public key type: %T", pub)
 	}
